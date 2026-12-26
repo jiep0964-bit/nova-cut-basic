@@ -1,0 +1,18 @@
+// 声音：人声 + 音乐。音乐自动调到「说话的时候比人声低 14 分贝」，没人说话时抬回来一点；歌里突然变响的地方再单独压，每半秒至少低 9 分贝
+import fs from 'node:fs'; import path from 'node:path'; import { spawnSync } from 'node:child_process';
+export const SR = 48000;
+export function pcm(f) { const r = spawnSync('ffmpeg', ['-v', 'error', '-i', f, '-f', 's16le', '-ac', '1', '-ar', String(SR), '-'], { maxBuffer: 1 << 30 }); if (r.error || r.status) throw Error(`ffmpeg 读不了 ${path.basename(f)}：${r.error?.message ?? r.stderr}`); const b = r.stdout, a = new Float32Array(b.length >> 1); for (let i = 0; i < a.length; i++) a[i] = b.readInt16LE(i * 2) / 32768; return a; }
+const H = SR / 50, db = v => 10 * Math.log10(v + 1e-12);
+export function blend(voice, music, dur) {
+  const N = Math.round(dur * SR), out = new Float32Array(N), n = Math.floor(N / H); for (let i = 0; i < Math.min(N, voice?.length ?? 0); i++) out[i] = voice[i];
+  if (!music?.length) return { out, gap: null };
+  const pw = (a, j) => { let s = 0; for (let i = j * H; i < (j + 1) * H; i++) s += (a[i % a.length] ?? 0) ** 2; return s / H; }, vp = [], mp = []; for (let j = 0; j < n; j++) { vp.push(voice && (j + 1) * H <= voice.length ? pw(voice, j) : 0); mp.push(pw(music, j)); }
+  const talk = vp.map(v => db(v) > -40), on = talk.map((_, j) => talk.slice(Math.max(0, j - 12), j + 13).some(Boolean)), avg = (a, m) => { let s = 0, c = 0; a.forEach((v, i) => m[i] && (s += v, c++)); return c ? s / c : 0; }, any = talk.some(Boolean);
+  const low = any ? Math.min(1, 10 ** ((db(avg(vp, talk)) - 14 - db(avg(mp, talk))) / 20)) : .5, high = Math.min(1, low * 1.8), g = on.map((v, j) => { if (!v) return high; let a = 0, b = 0, c = 0; for (let i = Math.max(0, j - 12); i < Math.min(n, j + 13); i++) { b += mp[i]; if (talk[i]) { a += vp[i]; c++; } } return Math.min(low, Math.sqrt(a / c / (b / Math.min(25, n) + 1e-12)) * 10 ** (-9 / 20)); }); for (let r = 0; r < 2; r++) for (let j = 1; j < n; j++) g[j] = Math.min(g[j], g[j - 1] + (high - low) / 25 + 1e-9); for (let j = n - 2; j >= 0; j--) g[j] = Math.min(g[j], g[j + 1] + (high - low) / 12 + 1e-9);
+  let mv = 0, c = 0; const ap = new Float64Array(n); for (let j = 0; j < n; j++) { const a = g[j], b = g[Math.min(n - 1, j + 1)]; for (let i = 0; i < H; i++) { const p = j * H + i, left = N - p, v = music[p % music.length] * (a + (b - a) * i / H) * Math.min(1, left / SR); out[p] += v; ap[j] += v * v / H; if (talk[j]) { mv += v * v; c++; } } }
+  let pk = 0; for (const v of out) pk = Math.max(pk, Math.abs(v)); if (pk > .95) for (let i = 0; i < N; i++) out[i] *= .95 / pk;
+  let worst = 99, at = 0; for (let j = 0; j + 50 <= n; j += 10) { const i = [...Array(50).keys()].map(k => j + k).filter(k => talk[k]); if (i.length < 25) continue; const d = db(i.reduce((s, k) => s + vp[k], 0) / i.length) - db(i.reduce((s, k) => s + ap[k], 0) / i.length); if (d < worst) { worst = d; at = j / 50; } }
+  return { out, gap: any ? db(avg(vp, talk)) - db(mv / c) : null, worst, at };
+}
+export function load(D, dur) { const v = path.join(D, '口播.wav'), m = path.join(D, '音乐.mp3'), hv = fs.existsSync(v), hm = fs.existsSync(m); return { hv, hm, ...(hv || hm ? blend(hv ? pcm(v) : null, hm ? pcm(m) : null, dur) : { out: null, gap: null }) }; }
+export function wav(a, f) { const b = Buffer.alloc(44 + a.length * 2); b.write('RIFF', 0); b.writeUInt32LE(36 + a.length * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(SR, 24); b.writeUInt32LE(SR * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(a.length * 2, 40); for (let i = 0; i < a.length; i++) b.writeInt16LE(Math.round(Math.max(-1, Math.min(1, a[i])) * 32767), 44 + i * 2); fs.writeFileSync(f, b); }

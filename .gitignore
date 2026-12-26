@@ -1,0 +1,15 @@
+# Dependencies
+node_modules/
+scripts/node_modules/
+
+# Generated outputs & caches
+**/成片.mp4
+**/混音.wav
+**/抽查/
+__pycache__/
+*.py[cod]
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
